@@ -267,3 +267,63 @@ def test_network_navigation(tmp_path, monkeypatch, tk_host):
     finally:
         release.set()
         root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows network folder UI')
+def test_network_read_limit_and_cancel(tmp_path, monkeypatch, tk_host):
+    import threading
+    import time
+    from types import SimpleNamespace
+    from buddy_mac import finder
+
+    monkeypatch.setattr(finder, 'places', lambda: [])
+    monkeypatch.setattr(finder, 'explorer_paths', lambda: [])
+    monkeypatch.setattr(finder.Finder, 'show', lambda self: None)
+    owner = SimpleNamespace(root=tk_host, hide_search=lambda: None)
+    browser = finder.Finder(owner, tmp_path, (0, 0, 1024, 720))
+    remote = Path(r'\\example.invalid\test')
+    release = threading.Event()
+    started = []
+    errors = []
+
+    def stalled(path):
+        started.append(path)
+        release.wait(5)
+        return []
+
+    def pump_until(condition):
+        deadline = time.monotonic() + 3
+        while not condition() and time.monotonic() < deadline:
+            tk_host.update()
+            time.sleep(0.01)
+        assert condition()
+
+    monkeypatch.setattr(finder, 'read_rows', stalled)
+    monkeypatch.setattr(finder.messagebox, 'showerror', lambda *args, **kwargs: errors.append(args))
+    try:
+        for number in range(2):
+            browser.go(remote / str(number))
+            pump_until(lambda: len(started) > number)
+        browser.go(remote / 'third')
+        first_poll = browser.pending
+        pump_until(lambda: browser.pending != first_poll)
+        assert len(started) == 2
+        browser.escape(None)
+        assert browser.pending is None
+        assert browser.folder == tmp_path
+        monkeypatch.setattr(finder, '_NETWORK_TIMEOUT', 0.01)
+        browser.go(remote / 'timeout')
+        pump_until(lambda: browser.pending is None)
+        assert 'timed out' in errors[0][1]
+        assert browser.folder == tmp_path
+        monkeypatch.setattr(finder, '_NETWORK_TIMEOUT', 20)
+        browser.go(remote / 'recovered')
+        release.set()
+        pump_until(lambda: browser.folder == remote / 'recovered')
+        assert len(started) == 3
+        browser.go(remote / 'closing')
+        pending = browser.pending
+    finally:
+        release.set()
+        browser.destroy()
+    assert pending not in tk_host.tk.call('after', 'info')

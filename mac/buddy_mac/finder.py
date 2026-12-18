@@ -16,6 +16,20 @@ INK = '#282c35'
 BLUE = '#087af5'
 GRAY = '#717783'
 FONT = 'Segoe UI'
+# Windows can keep a share read blocked after we stop waiting for it. Bound the
+# number of reads across repeated Finder opens, without holding a Tk reference.
+_NETWORK_SLOTS = threading.BoundedSemaphore(2)
+_NETWORK_TIMEOUT = 20
+
+
+def scan_share(path, result):
+    try:
+        result.put(read_rows(path))
+    except (OSError, ValueError) as exc:
+        result.put(exc)
+    finally:
+        _NETWORK_SLOTS.release()
+
 
 
 def places():
@@ -37,7 +51,7 @@ def places():
                     path = Path(os.path.expandvars(value))
         except (OSError, AttributeError):
             pass
-        if path.is_dir():
+        if network_folder(path) or path.is_dir():
             result.append((name, path))
     return result
 
@@ -315,7 +329,10 @@ class Finder(tk.Toplevel):
         self.full = not self.full
 
     def escape(self, event):
-        if self.editing or self.query.get():
+        if self.pending is not None:
+            self.cancel_load()
+            self.draw()
+        elif self.editing or self.query.get():
             self.editing = False
             self.query.set('')
             self.canvas.focus_set()
@@ -341,42 +358,58 @@ class Finder(tk.Toplevel):
         self.explorer = explorer_paths()
         self.go(self.folder)
 
-    def go(self, path, position=None):
-        path = Path(path)
+    def cancel_load(self):
         if self.pending is not None:
             self.after_cancel(self.pending)
             self.pending = None
+
+    def destroy(self):
+        self.cancel_load()
+        super().destroy()
+
+    def load_share(self, path, position):
+        result = queue.SimpleQueue()
+        deadline = time.monotonic() + _NETWORK_TIMEOUT
+        started = False
+
+        def poll():
+            nonlocal started
+            self.pending = None
+            if not started and time.monotonic() < deadline and _NETWORK_SLOTS.acquire(False):
+                worker = threading.Thread(target=scan_share, args=(path, result), daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError as exc:
+                    _NETWORK_SLOTS.release()
+                    result.put(exc)
+                started = True
+            try:
+                rows = result.get_nowait()
+            except queue.Empty:
+                if time.monotonic() < deadline:
+                    self.pending = self.after(80, poll)
+                    return
+                rows = TimeoutError('Network folder timed out. Check your connection and retry.')
+            if isinstance(rows, Exception):
+                self.draw()
+                messagebox.showerror('Cannot open network folder', str(rows), parent=self)
+            else:
+                self.display_folder(path, position, rows)
+
+        self.pending = self.after(80, poll)
+        self.draw()
+
+    def go(self, path, position=None):
+        path = Path(path)
+        self.cancel_load()
         if network_folder(path):
             if self.folder is None:
-                self.go(Path.home())
-            self.foot.delete('all')
-            self.foot.create_text(18, 18, text='Loading network folder…', anchor='w', fill=GRAY)
-            result = queue.SimpleQueue()
-            deadline = time.monotonic() + 20
-
-            def scan():
-                try:
-                    result.put(read_rows(path))
-                except OSError as exc:
-                    result.put(exc)
-
-            def finish():
-                self.pending = None
-                try:
-                    rows = result.get_nowait()
-                except queue.Empty:
-                    if time.monotonic() < deadline:
-                        self.pending = self.after(80, finish)
-                        return
-                    rows = TimeoutError('Network folder timed out. Check your connection and retry.')
-                if isinstance(rows, OSError):
-                    self.draw()
-                    messagebox.showerror('Cannot open network folder', str(rows), parent=self)
+                home = Path.home()
+                if network_folder(home):
+                    self.display_folder(home, None, [])
                 else:
-                    self.display_folder(path, position, rows)
-
-            threading.Thread(target=scan, daemon=True).start()
-            self.pending = self.after(80, finish)
+                    self.go(home)
+            self.load_share(path, position)
             return
         try:
             rows = read_rows(path)
@@ -575,6 +608,8 @@ class Finder(tk.Toplevel):
         trail = '   ›   '.join(self.folder.parts[-4:])
         if self.selected >= 0:
             trail = self.visible[self.selected][0].name
+        if self.pending is not None:
+            trail = 'Loading network folder…    Esc to cancel'
         self.foot.create_text(18, 18, text=short(trail, max(12, (width-155)//9)),
                               font=(FONT, -12), fill=GRAY, anchor='w')
         self.foot.create_text(width-18, 18, text=f'{len(self.visible):,} items',
