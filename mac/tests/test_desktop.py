@@ -9,6 +9,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from buddy_mac import desktop as d
 
 
+@pytest.fixture(scope='module')
+def tk_host():
+    # Buddy uses one Tcl interpreter, with a separate window for each view.
+    host = d.tk.Tk()
+    host.withdraw()
+    try:
+        yield host
+    finally:
+        host.destroy()
+
+
 def test_tiling():
     screen = (-1001, 20, 0, 720)
     assert d.tile(screen, 'Left') == (-1001, 20, 500, 700)
@@ -26,10 +37,10 @@ def test_matching():
 
 
 @pytest.mark.skipif(sys.platform not in ('darwin', 'win32'), reason='requires the desktop')
-def test_switch_and_restore(tmp_path, monkeypatch):
-    root = d.tk.Tk()
+def test_switch_and_restore(tmp_path, monkeypatch, tk_host):
+    root = d.tk.Toplevel(tk_host)
     errors = []
-    root.report_callback_exception = lambda kind, error, tb: errors.append(error)
+    monkeypatch.setattr(tk_host, "report_callback_exception", lambda kind, error, tb: errors.append(error))
     monkeypatch.setattr(d.messagebox, 'showwarning', lambda *a, **kw: errors.append(a))
     try:
         app = d.Desktop(root)
@@ -84,7 +95,7 @@ def test_switch_and_restore(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows Finder companion')
-def test_finder_browser(tmp_path, monkeypatch):
+def test_finder_browser(tmp_path, monkeypatch, tk_host):
     from buddy_mac import finder
 
     parent = tmp_path / 'Studio'
@@ -93,9 +104,9 @@ def test_finder_browser(tmp_path, monkeypatch):
     sub.mkdir()
     (parent / 'Notes.txt').write_text('hello')
     monkeypatch.setattr(finder, 'explorer_paths', lambda: [parent])
-    root = d.tk.Tk()
+    root = d.tk.Toplevel(tk_host)
     errors = []
-    root.report_callback_exception = lambda kind, error, tb: errors.append(error)
+    monkeypatch.setattr(tk_host, "report_callback_exception", lambda kind, error, tb: errors.append(error))
     try:
         app = d.Desktop(root)
         app.apply()
@@ -137,13 +148,13 @@ def test_finder_browser(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows Explorer handoff')
-def test_follow_explorer(tmp_path, monkeypatch):
+def test_follow_explorer(tmp_path, monkeypatch, tk_host):
     from buddy_mac import finder
     import time
 
     original = tmp_path / 'original'
     monkeypatch.setattr(finder, 'explorer_locations', lambda: {1: [original]})
-    root = d.tk.Tk()
+    root = d.tk.Toplevel(tk_host)
     try:
         app = d.Desktop(root)
         app.follow.set(True)
@@ -199,12 +210,12 @@ def test_network_locations(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows network folder UI')
-def test_network_navigation(tmp_path, monkeypatch):
+def test_network_navigation(tmp_path, monkeypatch, tk_host):
     import time
     import threading
     from buddy_mac import finder
 
-    root = d.tk.Tk()
+    root = d.tk.Toplevel(tk_host)
     errors = []
     monkeypatch.setattr(finder.messagebox, 'showerror', lambda *args, **kwargs: errors.append(args))
     monkeypatch.setattr(finder, 'explorer_paths', lambda: [])
