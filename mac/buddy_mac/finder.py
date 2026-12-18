@@ -297,6 +297,76 @@ def short(text, limit):
     return text[:limit-7] + '…' + text[-6:]
 
 
+_PREVIEW_READS = threading.BoundedSemaphore(2)
+_TEXT_BYTES = 65536
+
+
+def preview_data(path):
+    """Read a bounded preview without invoking the default application."""
+    from PIL import ImageOps
+    if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff'):
+        with Image.open(path) as picture:
+            width, height = picture.size
+            if width * height > 40000000:
+                raise ValueError('Image too large for a quick preview.')
+            picture.thumbnail((248, 296))
+            thumb = ImageOps.exif_transpose(picture).convert('RGBA')
+        return 'image', thumb, f'{width:,} × {height:,} px'
+    import codecs
+    with path.open('rb') as stream:
+        data = stream.read(_TEXT_BYTES + 1)
+    truncated = len(data) > _TEXT_BYTES
+    data = data[:_TEXT_BYTES]
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = 'utf-16'
+    elif b'\0' in data:
+        return 'info', 'No quick preview for this file type.', ''
+    else:
+        encoding = 'utf-8-sig'
+    try:
+        text = codecs.getincrementaldecoder(encoding)().decode(data, final=not truncated)
+    except UnicodeDecodeError:
+        return 'info', 'No quick preview for this encoding.', ''
+    detail = 'First 64 KB' if truncated else f'{len(text.splitlines()):,} lines'
+    return 'text', text, detail
+
+
+def load_preview(path, result):
+    try:
+        result.put(preview_data(path))
+    except Exception as exc:
+        result.put(('info', f'Preview unavailable: {exc}', ''))
+    finally:
+        _PREVIEW_READS.release()
+
+
+class FolderTab:
+    """A snapshot of one tab, held in memory only. No extra folder reads on switch."""
+    def __init__(self, browser):
+        self.folder = browser.folder
+        self.history = browser.history.copy()
+        self.index = browser.index
+        self.rows = browser.rows
+        self.query = '' if browser.editing else browser.query.get()
+        self.grid = browser.grid_view
+        self.offset = browser.offset
+        self.selected = browser.selected
+
+    def restore(self, browser):
+        browser.folder = self.folder
+        browser.history = self.history.copy()
+        browser.index = self.index
+        browser.rows = self.rows
+        browser.editing = False
+        browser.grid_view = self.grid
+        browser.query.set(self.query)
+        browser.selected = self.selected if self.selected < len(browser.visible) else -1
+        browser.offset = self.offset
+        browser.title('Buddy Finder · ' + (self.folder.name or str(self.folder)))
+        browser.layout()
+        browser.canvas.focus_set()
+
+
 class Finder(tk.Toplevel):
     def __init__(self, owner, folder, area):
         super().__init__(owner.root)
@@ -318,6 +388,12 @@ class Finder(tk.Toplevel):
         self.selected = -1
         self.rows = []
         self.visible = []
+        self.tabs = [None]
+        self.active = 0
+        if not hasattr(owner, 'finder_pins'):
+            owner.finder_pins = []
+        self.pins = owner.finder_pins
+        self.side_offset = self.side_max = 0
         self.favorites = places()
         self.explorer = []
         self.sidebar_timer = None
@@ -331,12 +407,19 @@ class Finder(tk.Toplevel):
         tk.Frame(self, bg='#d9dfe6', width=1).pack(side='left', fill='y')
         self.top = tk.Canvas(self, bg='#fafbfc', height=60, highlightthickness=0)
         self.top.pack(fill='x')
+        self.tab_bar = tk.Canvas(self, bg='#e9edf3', height=33, highlightthickness=0)
+        self.tab_bar.pack(fill='x')
+        self.side.bind('<MouseWheel>', self.scroll_side)
         self.query = tk.StringVar(self)
         self.entry = tk.Entry(self.top, bg='#e9ecf1', fg=INK, relief='flat',
                               font=(FONT, -14), textvariable=self.query)
         self.query_trace = self.query.trace_add('write', self.filter)
         self.foot = tk.Canvas(self, bg='#f8f9fb', height=36, highlightthickness=0)
         self.foot.pack(side='bottom', fill='x')
+        self.preview_open = False
+        self.preview_target = self.preview_timer = self.thumbnail = None
+        self.preview_panel = tk.Frame(self, width=270, bg='#f7f8fb')
+        self.preview_panel.pack_propagate(False)
         self.canvas = tk.Canvas(self, bg='white', highlightthickness=0, takefocus=True)
         self.canvas.pack(fill='both', expand=True)
         self.canvas.bind('<Configure>', self.layout)
@@ -354,6 +437,11 @@ class Finder(tk.Toplevel):
         for widget in (self.top, self.side):
             widget.bind('<Button-1>', self.start_drag)
             widget.bind('<B1-Motion>', self.drag)
+        self.bind('<Control-t>', lambda e: self.new_tab())
+        self.bind('<Control-w>', lambda e: self.close_tab())
+        self.bind('<Control-Tab>', lambda e: self.switch_tab(self.active+1))
+        self.bind('<Control-Shift-Tab>', lambda e: self.switch_tab(self.active-1))
+        self.bind('<Control-d>', lambda e: self.toggle_pin(self.folder))
         self.bind('<Control-f>', lambda e: self.entry.focus_set())
         self.bind('<Control-l>', self.edit_path)
         self.entry.bind('<Return>', self.submit)
@@ -369,6 +457,111 @@ class Finder(tk.Toplevel):
             self.go(Path.home())
         self.load_sidebar()
         self.show()
+
+    def new_tab(self, folder=None):
+        self.cancel_load()
+        self.tabs[self.active] = FolderTab(self)
+        self.tabs.insert(self.active + 1, None)
+        self.active += 1
+        self.history = [self.folder]
+        self.index = 0
+        self.editing = False
+        self.query.set('')
+        self.draw_tabs()
+        if folder is not None:
+            self.go(folder)
+        self.canvas.focus_set()
+        return 'break'
+
+    def switch_tab(self, index):
+        index %= len(self.tabs)
+        if index != self.active:
+            self.cancel_load()
+            self.tabs[self.active] = FolderTab(self)
+            self.active = index
+            target = self.tabs[index]
+            self.tabs[index] = None
+            target.restore(self)
+        return 'break'
+
+    def close_tab(self, index=None):
+        if len(self.tabs) == 1:
+            self.owner.hide_search()
+            return 'break'
+        if index is None:
+            index = self.active
+        if self.active == index:
+            self.switch_tab(index-1 if index else 1)
+        self.tabs.pop(index)
+        if index < self.active:
+            self.active -= 1
+        self.draw_tabs()
+        return 'break'
+
+    def toggle_pin(self, path):
+        if path in self.pins:
+            self.pins.remove(path)
+        else:
+            self.pins.insert(0, path)
+        self.side_offset = 0
+        self.draw_side()
+        self.draw_tabs()
+        return 'break'
+
+    def draw_tabs(self):
+        bar = self.tab_bar
+        if hasattr(bar, 'targets'):
+            bar.targets.clear()
+        bar.delete('all')
+        width = bar.winfo_width()
+        if width < 100:
+            return
+        count = len(self.tabs)
+        capacity = max(1, (width-102)//126)
+        start = max(0, min(self.active - capacity + 1, count-capacity))
+        span = (width-102) // min(count, capacity)
+        for i in range(start, min(count, start+capacity)):
+            x = (i-start)*span
+            current = i == self.active
+            path = self.folder if current else self.tabs[i].folder
+            title = path.name or str(path)
+            color = 'white' if current else '#e9edf3'
+            bar.create_rectangle(x, 0, x+span, 33, fill=color, width=0)
+            bar.create_line(x+span-1, 6, x+span-1, 27, fill='#d5dbe4')
+            bar.create_image(x+17, 16, image=self.icons[1])
+            bar.create_text(x+34, 16, text=short(title, max(8, (span-66)//8)),
+                            font=(FONT, -13), fill=INK if current else GRAY, anchor='w')
+            self.action(bar, x, 0, span-28, 33, lambda n=i: self.switch_tab(n))
+            if count > 1:
+                bar.create_text(x+span-15, 16, text='×', fill=GRAY, font=(FONT, -16))
+                self.action(bar, x+span-28, 0, 28, 33, lambda n=i: self.close_tab(n))
+        star = '★' if self.folder in self.pins else '☆'
+        for i, (label, action) in enumerate([(star, lambda: self.toggle_pin(self.folder)),
+                                               ('+', self.new_tab), ('⋯', self.tab_menu)]):
+            x = width-85 + 34*i
+            bar.create_text(x, 15, text=label, font=('Segoe UI Symbol', -20), fill=BLUE if i == 0 else INK)
+            self.action(bar, x-16, 0, 33, 33, action)
+
+    def tab_menu(self):
+        menu = tk.Menu(self, tearoff=False)
+        for i, tab in enumerate(self.tabs):
+            path = self.folder if i == self.active else tab.folder
+            menu.add_command(label=('✓  ' if i == self.active else '    ') + str(path),
+                             command=lambda n=i: self.switch_tab(n))
+        menu.add_separator()
+        menu.add_command(label='New tab    Ctrl+T', command=self.new_tab)
+        menu.add_command(label='Close tab    Ctrl+W', command=self.close_tab)
+        menu.add_command(label='Pin / Unpin    Ctrl+D', command=lambda: self.toggle_pin(self.folder))
+        try:
+            menu.tk_popup(self.tab_bar.winfo_rootx()+self.tab_bar.winfo_width()-90,
+                          self.tab_bar.winfo_rooty()+32)
+        finally:
+            menu.destroy()
+
+    def scroll_side(self, event):
+        self.side_offset = min(self.side_max, max(0, self.side_offset-int(event.delta*0.6)))
+        self.draw_side()
+        return 'break'
 
     def show(self):
         self.deiconify()
@@ -399,6 +592,8 @@ class Finder(tk.Toplevel):
         if self.pending is not None:
             self.cancel_load()
             self.draw()
+        elif self.preview_open:
+            self.hide_preview()
         elif self.editing or self.query.get():
             self.editing = False
             self.query.set('')
@@ -452,6 +647,7 @@ class Finder(tk.Toplevel):
             self.pending = None
 
     def destroy(self):
+        self.reset_preview()
         if self.sidebar_timer is not None:
             self.after_cancel(self.sidebar_timer)
             self.sidebar_timer = None
@@ -563,6 +759,7 @@ class Finder(tk.Toplevel):
         if self.folder is None:
             return
         self.draw_side()
+        self.draw_tabs()
         self.draw_top()
         self.draw()
 
@@ -578,19 +775,26 @@ class Finder(tk.Toplevel):
         y = 74
         drives = [('Network ' + p.drive if network_folder(p) else 'Local disk (' + p.drive + ')', p)
                   for p in self.drives]
-        groups = [('Favorites', self.favorites),
+        groups = [('Pinned', [(p.name or str(p), p) for p in self.pins]),
+                  ('Favorites', self.favorites),
                   ('Open in Explorer', [(p.name or str(p), p) for p in self.explorer[:3]]),
                   ('Locations', drives)]
         symbols = {'Home': '⌂', 'Desktop': '▣', 'Documents': '▤', 'Downloads': '↓',
                    'Pictures': '▧', 'Music': '♫', 'Videos': '▷'}
+        extent = sum(39 + len(entries)*32 for _, entries in groups if entries)
+        self.side_max = max(0, y+extent-c.winfo_height())
+        self.side_offset = min(self.side_max, self.side_offset)
+        y -= self.side_offset
         for title, entries in groups:
             if not entries:
                 continue
-            c.create_text(18, y, text=title, anchor='w', font=(FONT, -12, 'bold'), fill=GRAY)
+            if 62 <= y <= c.winfo_height():
+                c.create_text(18, y, text=title, anchor='w', font=(FONT, -12, 'bold'), fill=GRAY)
             y += 27
             for name, path in entries:
-                if y+15 > c.winfo_height():
-                    break
+                if y < 68 or y+15 > c.winfo_height():
+                    y += 32
+                    continue
                 if self.folder == path:
                     c.create_line(23, y, 171, y, width=29, capstyle='round', fill='#d9e1ec')
                 c.create_text(29, y, text=symbols.get(name, '▱'), font=('Segoe UI Symbol', -19), fill=BLUE)
@@ -707,6 +911,7 @@ class Finder(tk.Toplevel):
         self.foot.create_text(width-18, 18, text=f'{len(self.visible):,} items',
                               font=(FONT, -12), fill=GRAY, anchor='e')
         self.action(self.foot, 0, 0, width-120, 35, lambda: self.edit_path(None))
+        self.update_preview()
 
     def scroll_to(self, value):
         self.offset = value
@@ -749,8 +954,100 @@ class Finder(tk.Toplevel):
                 messagebox.showerror('Cannot open', str(exc), parent=self)
 
     def preview(self, event=None):
-        if self.selected >= 0 and not self.visible[self.selected][1]:
-            self.owner.preview(self.visible[self.selected][0])
+        if self.preview_open:
+            self.hide_preview()
+        elif self.visible:
+            if self.selected < 0:
+                self.selected = 0
+            self.preview_open = True
+            self.preview_panel.pack(side='right', fill='y', before=self.canvas)
+            self.draw()
+        return 'break'
+
+    def hide_preview(self):
+        self.preview_open = False
+        self.preview_panel.pack_forget()
+        self.reset_preview()
+        self.canvas.focus_set()
+
+    def reset_preview(self):
+        if self.preview_timer is not None:
+            self.after_cancel(self.preview_timer)
+            self.preview_timer = None
+        self.preview_target = None
+        self.thumbnail = None
+        for widget in self.preview_panel.winfo_children():
+            widget.destroy()
+
+    def update_preview(self):
+        if not self.preview_open:
+            return
+        target = self.visible[self.selected] if self.selected >= 0 else None
+        if target == self.preview_target and self.preview_panel.winfo_children():
+            return
+        self.reset_preview()
+        self.preview_target = target
+        bg = '#f7f8fb'
+        header = tk.Frame(self.preview_panel, bg=bg)
+        header.pack(fill='x', padx=13, pady=9)
+        tk.Label(header, text='Preview', font=(FONT, -14, 'bold'), bg=bg, fg=INK).pack(side='left')
+        close = tk.Label(header, text='×', font=(FONT, -21), bg=bg, fg=GRAY, cursor='hand2')
+        close.pack(side='right')
+        close.bind('<Button-1>', lambda event: self.hide_preview())
+        if target:
+            path, folder, size = target
+            tk.Label(self.preview_panel, text=path.name, bg=bg, fg=INK, wraplength=236,
+                     font=(FONT, -13, 'bold')).pack(padx=10, pady=6)
+            detail = 'Folder' if folder else f'{size:,} bytes'
+            tk.Label(self.preview_panel, text=detail, bg=bg, fg=GRAY, font=(FONT, -12)).pack(pady=(0, 8))
+        note = tk.Label(self.preview_panel, bg=bg, fg=GRAY, font=(FONT, -12), wraplength=240)
+        note.pack(side='bottom', pady=9)
+        if not target:
+            note.configure(text='Select a file to preview it here.')
+            return
+        if folder:
+            tk.Label(self.preview_panel, image=self.icons[0], bg=bg).pack(pady=25)
+            note.configure(text='Double-click to open this folder.')
+            return
+        note.configure(text='Loading…')
+        result = queue.SimpleQueue()
+        deadline = time.monotonic() + 10
+        started = False
+
+        def poll():
+            nonlocal started
+            self.preview_timer = None
+            if time.monotonic() >= deadline:
+                note.configure(text='Preview timed out. Select the file again to retry.')
+                return
+            if not started and _PREVIEW_READS.acquire(False):
+                worker = threading.Thread(target=load_preview, args=(path, result), daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    _PREVIEW_READS.release()
+                    note.configure(text='Preview unavailable.')
+                    return
+                started = True
+            try:
+                kind, data, caption = result.get_nowait()
+            except queue.Empty:
+                self.preview_timer = self.after(60, poll)
+                return
+            note.configure(text=caption if kind != 'info' else data)
+            if kind == 'image':
+                self.thumbnail = ImageTk.PhotoImage(data, master=self)
+                tk.Label(self.preview_panel, image=self.thumbnail, bg=bg).pack(pady=8)
+            elif kind == 'text':
+                text = tk.Text(self.preview_panel, wrap='word', relief='flat', bg='white', fg=INK,
+                               padx=9, pady=9, font=('Consolas', -12), takefocus=False)
+                text.insert('1.0', data)
+                text.configure(state='disabled')
+                text.pack(fill='both', expand=True, padx=12)
+                text.bind('<space>', self.preview)
+                text.bind('<MouseWheel>', lambda e: text.yview_scroll(-int(e.delta/40), 'units') or 'break')
+
+        self.preview_timer = self.after(140, poll)
 
     def menu(self, event):
         self.click(event)
@@ -758,14 +1055,21 @@ class Finder(tk.Toplevel):
         if self.selected >= 0:
             path, folder, _ = self.visible[self.selected]
             menu.add_command(label='Open', command=self.open_selected)
-            if not folder:
-                menu.add_command(label='Quick Look', command=self.preview)
+            if folder:
+                menu.add_command(label='Open in new tab', command=lambda: self.new_tab(path))
+                menu.add_command(label='Unpin' if path in self.pins else 'Pin to sidebar',
+                                 command=lambda: self.toggle_pin(path))
+            else:
+                menu.add_command(label='Hide preview' if self.preview_open else 'Preview    Space', command=self.preview)
             menu.add_command(label='Copy path', command=lambda: self.copy_path(path))
             menu.add_separator()
         menu.add_command(label='Go to Folder…    Ctrl+L', command=lambda: self.edit_path(None))
         menu.add_command(label='Refresh    F5', command=self.refresh)
         menu.add_command(label='Open in Explorer', command=self.open_native)
-        menu.tk_popup(event.x_root, event.y_root)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.destroy()
 
     def open_native(self):
         if self.owner.follower:

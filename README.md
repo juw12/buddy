@@ -14,6 +14,11 @@ Use Restore to stop. Explorer stays available, and file associations are unchang
 Mapped drives and UNC shares use your existing Windows access and load in the background.
 In tabbed Explorer, Buddy follows the visible folder tab. Virtual locations or ambiguous
 selections are skipped rather than guessing. Use Ctrl+L to enter a share path manually.
+Finder supports tabs with independent search, view, selection and navigation history.
+Ctrl+T opens a new tab, Ctrl+Tab cycles tabs, Ctrl+W closes one. Right-click a folder
+to open it in a new tab. Click the star or press Ctrl+D to pin a location for this session.
+Press Space to toggle the preview pane; the arrow keys update the preview as you move.
+Image and UTF-8/UTF-16 text previews use bounded background reads.
 Use Search to launch an app or switch windows. Under Windows, select a running window
 (on Mac, a running app’s focused window), then Left, Right or Fill. Mac tiling uses the primary
 screen and needs Accessibility permission. Ctrl+Left/Right/Up also tile from the search field.

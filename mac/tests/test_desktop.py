@@ -428,3 +428,102 @@ def test_slow_explorer_is_off_ui_thread():
         release.set()
     assert reply.get(timeout=3) != main_thread
     assert next_reply.get(timeout=3) == 'ready'
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Buddy Finder tabs')
+def test_folder_tabs_and_pins(tmp_path, tk_host, monkeypatch):
+    from types import SimpleNamespace
+    from buddy_mac import finder
+
+    monkeypatch.setattr(finder, 'places', lambda: [])
+    monkeypatch.setattr(finder, 'explorer_paths', lambda: [])
+    monkeypatch.setattr(finder.Finder, 'show', lambda self: None)
+    original = tmp_path / 'Original'
+    child = original / 'Product'
+    other = tmp_path / 'Other'
+    child.mkdir(parents=True)
+    other.mkdir()
+    (child / 'focus.txt').write_text('focus')
+    owner = SimpleNamespace(root=tk_host, hide_search=lambda: None)
+    panel = finder.Finder(owner, original, (0, 0, 1024, 720))
+    try:
+        panel.go(child)
+        panel.view(False)
+        panel.query.set('focus')
+        panel.selected = 0
+        panel.toggle_pin(child)
+        panel.new_tab(other)
+        panel.view(True)
+        assert panel.folder == other and panel.active == 1
+        assert panel.query.get() == '' and panel.selected == -1
+        panel.switch_tab(0)
+        assert panel.visible[panel.selected][0] == child / 'focus.txt'
+        assert not panel.grid_view and panel.query.get() == 'focus'
+        panel.step(-1)
+        assert panel.folder == original
+        panel.switch_tab(1)
+        assert panel.folder == other and panel.grid_view
+        panel.go(Path(r'\\example.invalid\share\test'))
+        assert panel.pending
+        panel.close_tab()
+        assert panel.pending is None and panel.folder == original
+        assert panel.active == 0 and len(panel.tabs) == 1
+        for _ in range(9):
+            panel.new_tab(other)
+        panel.close_tab(0)
+        assert panel.active == 8 and len(panel.tabs) == 9
+        assert panel.pins == [child]
+        panel.toggle_pin(child)
+        assert not owner.finder_pins
+    finally:
+        panel.destroy()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Buddy Finder preview')
+def test_bounded_preview(tmp_path):
+    from PIL import Image
+    from buddy_mac import finder
+
+    text = tmp_path / 'sample.txt'
+    text.write_text('测试 • 試験', encoding='utf-16')
+    assert finder.preview_data(text)[1] == '测试 • 試験'
+    text.write_text('x' * 65535 + 'Ω', encoding='utf-8')
+    assert finder.preview_data(text) == ('text', 'x' * 65535, 'First 64 KB')
+    text.write_bytes(b'\0\1\2')
+    assert finder.preview_data(text)[0] == 'info'
+    photo = tmp_path / 'sample.png'
+    Image.new('RGB', (1200, 480), '#a8e8ff').save(photo)
+    kind, thumb, label = finder.preview_data(photo)
+    assert kind == 'image' and thumb.width == 248
+    assert label == '1,200 × 480 px'
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Buddy Finder preview pane')
+def test_preview_tracks_selection(tmp_path, tk_host, monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from buddy_mac import finder
+
+    monkeypatch.setattr(finder, 'places', lambda: [])
+    monkeypatch.setattr(finder, 'explorer_paths', lambda: [])
+    monkeypatch.setattr(finder.Finder, 'show', lambda self: None)
+    for name in ['first', 'second']:
+        (tmp_path / (name + '.txt')).write_text(name, encoding='utf-8')
+    owner = SimpleNamespace(root=tk_host, hide_search=lambda: None)
+    panel = finder.Finder(owner, tmp_path, (0, 0, 1024, 720))
+    try:
+        panel.preview()
+        panel.selected = 1
+        panel.draw()
+        deadline = time.monotonic() + 4
+        while panel.preview_timer and time.monotonic() < deadline:
+            tk_host.update()
+            time.sleep(0.01)
+        texts = [w for w in panel.preview_panel.winfo_children() if isinstance(w, d.tk.Text)]
+        assert len(texts) == 1 and texts[0].get('1.0', 'end-1c') == 'second'
+        panel.selected = 0
+        panel.draw()
+        panel.escape(None)
+        assert not panel.preview_open and panel.preview_timer is None
+    finally:
+        panel.destroy()
