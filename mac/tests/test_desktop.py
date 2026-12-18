@@ -153,13 +153,14 @@ def test_follow_explorer(tmp_path, monkeypatch, tk_host):
     import time
 
     original = tmp_path / 'original'
-    monkeypatch.setattr(finder, 'explorer_locations', lambda: {1: [original]})
+    monkeypatch.setattr(finder, 'explorer_locations', lambda frame: {1: [original]})
     root = d.tk.Toplevel(tk_host)
     try:
         app = d.Desktop(root)
         app.follow.set(True)
         app.apply()
         watcher = app.follower
+        watcher.seen[1] = [original]
         assert watcher.changed(1, {1: [original]}) is None
         assert watcher.changed(1, {1: [tmp_path, original]}) is None
         assert watcher.changed(1, {1: [tmp_path]}) is None
@@ -357,3 +358,73 @@ def test_closed_windows_are_released(tmp_path, tk_host, monkeypatch):
         assert all(ref() is None for ref in refs)
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Explorer polling')
+def test_ignore_delayed_shell_replies(tmp_path, monkeypatch):
+    import queue
+    import win32gui
+    from types import SimpleNamespace
+    from buddy_mac import finder
+
+    requests = []
+    visits = []
+    current = [100]
+    def request(task, timeout):
+        reply = queue.SimpleQueue()
+        requests.append(reply)
+        return reply
+
+    monkeypatch.setattr(finder, 'shell_request', request)
+    monkeypatch.setattr(win32gui, 'GetForegroundWindow', lambda: current[0])
+    monkeypatch.setattr(win32gui, 'GetClassName', lambda hwnd: 'CabinetWClass')
+    root = SimpleNamespace(after=lambda ms, fn: 'scheduled', after_cancel=lambda job: None)
+    owner = SimpleNamespace(root=root, follow_folder=visits.append)
+    watcher = owner.follower = finder.ExplorerFollow(owner)
+    watcher.tick()
+    requests[-1].put({100: [tmp_path / 'old']})
+    watcher.started -= 3
+    watcher.tick()
+    assert watcher.candidate is None
+    watcher.tick()
+    requests[-1].put({100: [tmp_path / 'old']})
+    current[0] = 200
+    watcher.tick()
+    assert watcher.candidate is None
+    requests[-1].put({200: [tmp_path]})
+    watcher.tick()
+    watcher.tick()
+    requests[-1].put({200: [tmp_path]})
+    watcher.tick()
+    assert visits == [tmp_path]
+    watcher.tick()
+    watcher.stop()
+    requests[-1].put({200: [tmp_path / 'stopped']})
+    assert watcher.request is None and watcher.timer is None
+    assert visits == [tmp_path]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Explorer COM worker')
+def test_slow_explorer_is_off_ui_thread():
+    import threading
+    from buddy_mac import finder
+
+    ready = threading.Event()
+    release = threading.Event()
+    main_thread = threading.get_ident()
+
+    def stalled_shell():
+        ready.set()
+        release.wait(4)
+        return threading.get_ident()
+
+    try:
+        reply = finder.shell_request(stalled_shell, 5)
+        assert ready.wait(3)
+        assert reply.empty()
+        next_reply = finder.shell_request(lambda: 'ready', 5)
+        assert next_reply.empty()
+    finally:
+        release.set()
+    assert reply.get(timeout=3) != main_thread
+    assert next_reply.get(timeout=3) == 'ready'

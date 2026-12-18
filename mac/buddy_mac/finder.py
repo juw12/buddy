@@ -89,14 +89,16 @@ def active_entries(hwnd, entries):
     return matches if len(matches) == 1 else []
 
 
-def explorer_locations(active_only=True):
+def explorer_locations(active_only=True, frame=None):
     """Resolve visible tabs before reading paths, including when a virtual tab is selected."""
     import win32com.client
     frames = {}
     try:
         for window in win32com.client.Dispatch('Shell.Application').Windows():
             try:
-                frames.setdefault(int(window.HWND), []).append(window)
+                hwnd = int(window.HWND)
+                if frame is None or hwnd == frame:
+                    frames.setdefault(hwnd, []).append(window)
             except Exception:
                 continue
     except Exception:
@@ -131,11 +133,54 @@ def explorer_paths():
     return list(dict.fromkeys(path for paths in locations.values() for path in paths))
 
 
+# Explorer can stop answering COM while a tab reconnects to a drive. A single
+# worker bounds the number of calls; it never touches Tcl or retains a widget.
+_shell_jobs = queue.Queue(maxsize=2)
+_shell_thread = None
+
+
+def _shell_worker():
+    import pythoncom
+    pythoncom.CoInitialize()
+    try:
+        while True:
+            task, reply, deadline = _shell_jobs.get()
+            try:
+                if time.monotonic() >= deadline:
+                    reply.put(None)
+                else:
+                    reply.put(task())
+            except Exception:
+                reply.put(None)
+            finally:
+                _shell_jobs.task_done()
+                del task, reply
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def shell_request(task, timeout):
+    # Called on the UI thread. Don't add work to an already saturated queue.
+    global _shell_thread
+    if _shell_thread is None or not _shell_thread.is_alive():
+        _shell_thread = threading.Thread(target=_shell_worker, name='Buddy Explorer', daemon=True)
+        _shell_thread.start()
+    reply = queue.SimpleQueue()
+    try:
+        _shell_jobs.put_nowait((task, reply, time.monotonic() + timeout))
+    except queue.Full:
+        reply.put(None)
+    return reply
+
+
 class ExplorerFollow:
     """Mirror new, stable, foreground folder visits once per Explorer window."""
     def __init__(self, owner):
         self.owner = owner
-        self.seen = explorer_locations() or {}
+        self.seen = {}
+        self.request = None
+        self.started = 0.0
+        self.frame = None
         self.candidate = None
         self.skip = None
         self.timer = owner.root.after(250, self.tick)
@@ -145,10 +190,14 @@ class ExplorerFollow:
             self.owner.root.after_cancel(self.timer)
             self.timer = None
         self.seen.clear()
+        self.request = None
+        self.candidate = None
 
     def changed(self, hwnd, locations):
         # An ambiguous tab selection must not send an unrelated directory to Finder.
-        self.seen = {key: paths for key, paths in self.seen.items() if key in locations}
+        if len(self.seen) > 64:
+            import win32gui
+            self.seen = {key: paths for key, paths in self.seen.items() if win32gui.IsWindow(key)}
         paths = locations.get(hwnd, [])
         if len(paths) != 1 or self.seen.get(hwnd) == paths:
             self.candidate = None
@@ -169,25 +218,41 @@ class ExplorerFollow:
     def tick(self):
         import win32gui as gui
         self.timer = None
+        delay = 200
         try:
             hwnd = gui.GetForegroundWindow()
             if not hwnd or gui.GetClassName(hwnd) not in ('CabinetWClass', 'ExploreWClass'):
-                self.candidate = None
+                self.candidate = self.request = self.frame = None
                 return
-            locations = explorer_locations()
+            if self.frame != hwnd:
+                self.candidate = self.request = None
+                self.frame = hwnd
+            if self.request is None:
+                self.started = time.monotonic()
+                self.request = shell_request(lambda: explorer_locations(frame=hwnd), 2)
+                delay = 45
+                return
+            # Discard responses held across a slow shell call or a suspended UI.
+            if time.monotonic() - self.started > 2:
+                self.candidate = self.request = None
+                return
+            try:
+                locations = self.request.get_nowait()
+            except queue.Empty:
+                delay = 45
+                return
+            self.request = None
             if locations is None or gui.GetForegroundWindow() != hwnd:
                 self.candidate = None
                 return
             path = self.changed(hwnd, locations)
-            if not path or not supported_folder(path):
-                return
-            if gui.GetForegroundWindow() == hwnd:
+            if path and supported_folder(path) and gui.GetForegroundWindow() == hwnd:
                 self.owner.follow_folder(path)
         except (gui.error, OSError):
-            self.candidate = None
+            self.candidate = self.request = None
         finally:
             if self.owner.follower is self:
-                self.timer = self.owner.root.after(250, self.tick)
+                self.timer = self.owner.root.after(delay, self.tick)
 
 
 def read_rows(path):
@@ -254,7 +319,8 @@ class Finder(tk.Toplevel):
         self.rows = []
         self.visible = []
         self.favorites = places()
-        self.explorer = explorer_paths()
+        self.explorer = []
+        self.sidebar_timer = None
         self.drives = [Path(s) for s in win32api.GetLogicalDriveStrings().split(chr(0)) if s]
         art = folder_art()
         self.icons = [ImageTk.PhotoImage(art.resize(size, Image.Resampling.LANCZOS), master=self)
@@ -301,6 +367,7 @@ class Finder(tk.Toplevel):
         self.go(folder)
         if self.folder is None:
             self.go(Path.home())
+        self.load_sidebar()
         self.show()
 
     def show(self):
@@ -354,8 +421,29 @@ class Finder(tk.Toplevel):
             self.canvas.focus_set()
             self.draw()
 
+    def load_sidebar(self):
+        if self.sidebar_timer is not None:
+            self.after_cancel(self.sidebar_timer)
+        reply = shell_request(explorer_paths, 4)
+        deadline = time.monotonic() + 4
+
+        def update_sidebar():
+            self.sidebar_timer = None
+            if time.monotonic() > deadline:
+                return
+            try:
+                paths = reply.get_nowait()
+            except queue.Empty:
+                self.sidebar_timer = self.after(100, update_sidebar)
+                return
+            if paths is not None:
+                self.explorer = paths
+                self.draw_side()
+
+        self.sidebar_timer = self.after(100, update_sidebar)
+
     def refresh(self, event=None):
-        self.explorer = explorer_paths()
+        self.load_sidebar()
         self.go(self.folder)
 
     def cancel_load(self):
@@ -364,6 +452,9 @@ class Finder(tk.Toplevel):
             self.pending = None
 
     def destroy(self):
+        if self.sidebar_timer is not None:
+            self.after_cancel(self.sidebar_timer)
+            self.sidebar_timer = None
         self.cancel_load()
         self.query.trace_remove('write', self.query_trace)
         super().destroy()
