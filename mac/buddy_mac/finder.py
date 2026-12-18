@@ -268,7 +268,7 @@ class Finder(tk.Toplevel):
         self.query = tk.StringVar(self)
         self.entry = tk.Entry(self.top, bg='#e9ecf1', fg=INK, relief='flat',
                               font=(FONT, -14), textvariable=self.query)
-        self.query.trace_add('write', self.filter)
+        self.query_trace = self.query.trace_add('write', self.filter)
         self.foot = tk.Canvas(self, bg='#f8f9fb', height=36, highlightthickness=0)
         self.foot.pack(side='bottom', fill='x')
         self.canvas = tk.Canvas(self, bg='white', highlightthickness=0, takefocus=True)
@@ -365,6 +365,7 @@ class Finder(tk.Toplevel):
 
     def destroy(self):
         self.cancel_load()
+        self.query.trace_remove('write', self.query_trace)
         super().destroy()
 
     def load_share(self, path, position):

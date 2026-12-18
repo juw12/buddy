@@ -327,3 +327,33 @@ def test_network_read_limit_and_cancel(tmp_path, monkeypatch, tk_host):
         release.set()
         browser.destroy()
     assert pending not in tk_host.tk.call('after', 'info')
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Finder window lifetime')
+def test_closed_windows_are_released(tmp_path, tk_host, monkeypatch):
+    import gc
+    import weakref
+    from buddy_mac import finder
+
+    monkeypatch.setattr(finder, 'places', lambda: [])
+    monkeypatch.setattr(finder, 'explorer_paths', lambda: [])
+    monkeypatch.setattr(finder.Finder, 'show', lambda self: None)
+    monkeypatch.setattr(d, 'programs', lambda: [])
+    monkeypatch.setattr(d, 'running', lambda: [])
+    root = d.tk.Toplevel(tk_host)
+    root.withdraw()
+    try:
+        app = d.Desktop(root)
+        app.mode = 'Mac'
+        app.bar = d.tk.Toplevel(root)
+        app.bar.withdraw()
+        refs = []
+        for folder in (tmp_path, None, tmp_path):
+            app.search(folder=folder)
+            refs.append(weakref.ref(app.palette))
+            app.hide_search()
+        root.update()
+        gc.collect()
+        assert all(ref() is None for ref in refs)
+    finally:
+        root.destroy()

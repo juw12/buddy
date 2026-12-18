@@ -519,7 +519,13 @@ class Desktop:
             except Exception as exc:
                 messagebox.showerror('Buddy', str(exc), parent=panel)
 
-        query.trace_add('write', refresh)
+        query_trace = query.trace_add('write', refresh)
+
+        def clear_trace(event):
+            if event.widget is panel:
+                query.trace_remove('write', query_trace)
+
+        panel.bind('<Destroy>', clear_trace, add='+')
         refresh()
         entry.bind('<Down>', lambda e: move(1))
         entry.bind('<Up>', lambda e: move(-1))
