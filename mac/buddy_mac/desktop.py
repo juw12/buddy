@@ -223,7 +223,7 @@ def dock_item(parent, label, action, color):
         if label == 'Preview':
             icon.create_line(26, 17, 34, 17, **stroke)
             icon.create_line(30, 13, 30, 21, **stroke)
-    elif label == 'Files':
+    elif label in ('Files', 'Finder'):
         icon.create_polygon(21, 12, 30, 12, 33, 15, 45, 15, 45, 28, 21, 28,
                             fill='white', tags='tile')
         icon.create_line(21, 17, 45, 17, fill=color, tags='tile')
@@ -338,6 +338,8 @@ class Desktop:
             lights.bind('<Button-1>', lambda e: self.settings())
         entries = [('Search', self.search), ('Files', self.files), ('Preview', self.pick),
                    ('Windows', lambda: self.search(True)), ('Style', self.settings), ('Restore', self.restore)]
+        if not windows and not MAC:
+            entries[:2] = [('Finder', self.files), ('Search', self.search)]
         colors = ['#3264d9', '#029abf', '#8b59d8', '#167e68', '#49516c', '#d95335']
         for (label, action), color in zip(entries, colors):
             if windows:
@@ -383,6 +385,10 @@ class Desktop:
         self.root.withdraw()
 
     def files(self):
+        if self.palette and hasattr(self.palette, 'show'):
+            self.palette.refresh()
+            self.palette.show()
+            return
         self.search(folder=Path.home())
 
     def pick(self):
@@ -399,6 +405,13 @@ class Desktop:
         if not self.bar:
             return
         self.hide_search()
+        if folder and not MAC and self.mode in ('Mac', 'Hybrid'):
+            if __package__:
+                from .finder import Finder
+            else:
+                from finder import Finder
+            self.palette = Finder(self, folder, work_area())
+            return
         panel = self.palette = tk.Toplevel(self.root)
         panel.title('Buddy  /  ' + (str(folder) if folder else 'Switch & search'))
         panel.configure(bg=PAPER, padx=14, pady=14)
@@ -529,7 +542,11 @@ class Desktop:
 
 def main():
     root = tk.Tk()
-    Desktop(root)
+    app = Desktop(root)
+    if not MAC and ('--finder' in sys.argv or Path(sys.executable).stem == 'BuddyFinder'):
+        app.select('Mac')
+        app.apply()
+        app.files()
     if MAC and '--parent' in sys.argv:
         parent_pid = int(sys.argv[sys.argv.index('--parent') + 1])
 

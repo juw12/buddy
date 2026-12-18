@@ -3,6 +3,11 @@
 **Desktop Switch (preview in source)** — open Desktop Switch from Buddy’s tray or Mac menu.
 Try a floating Mac-style dock, Windows-style Start bar, or Hybrid. Run it separately with
 `python buddy.py --desktop` on Windows or `python3 mac/BuddyMac.py --desktop` on macOS.
+On Windows, Mac and Hybrid mode now open **Finder** from the dock. Double-click a folder,
+use the sidebar to jump to a favorite or one of the first three open Explorer locations,
+or press Ctrl+L to type a path. Ctrl+F filters the current folder, F5 refreshes it,
+and Alt+Left/Right/Up navigates. The red dot closes Finder; yellow hides it until the next dock click.
+Explorer itself and Windows file associations remain unchanged.
 Use Search to launch an app or switch windows. Under Windows, select a running window
 (on Mac, a running app’s focused window), then Left, Right or Fill. Mac tiling uses the primary
 screen and needs Accessibility permission. Ctrl+Left/Right/Up also tile from the search field.

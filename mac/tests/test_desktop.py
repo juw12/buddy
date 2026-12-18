@@ -81,3 +81,56 @@ def test_switch_and_restore(tmp_path, monkeypatch):
         assert not errors
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows Finder companion')
+def test_finder_browser(tmp_path, monkeypatch):
+    from buddy_mac import finder
+
+    parent = tmp_path / 'Studio'
+    parent.mkdir()
+    sub = parent / 'Archive'
+    sub.mkdir()
+    (parent / 'Notes.txt').write_text('hello')
+    monkeypatch.setattr(finder, 'explorer_paths', lambda: [parent])
+    root = d.tk.Tk()
+    errors = []
+    root.report_callback_exception = lambda kind, error, tb: errors.append(error)
+    try:
+        app = d.Desktop(root)
+        app.apply()
+        app.search(folder=parent)
+        root.update()
+        browser = app.palette
+        assert isinstance(browser, finder.Finder)
+        assert browser.visible[0][0] == sub
+        for _ in range(2):
+            browser.canvas.event_generate('<ButtonPress-1>', x=65, y=45)
+            browser.canvas.event_generate('<ButtonRelease-1>', x=65, y=45)
+        root.update()
+        assert browser.folder == sub
+        browser.top.event_generate('<Button-1>', x=25, y=28)
+        assert browser.folder == parent
+        browser.top.event_generate('<Button-1>', x=56, y=28)
+        assert browser.folder == sub
+        browser.top.event_generate('<Button-1>', x=89, y=28)
+        browser.top.event_generate('<Button-1>', x=browser.top.winfo_width()-232, y=30)
+        assert not browser.grid_view
+        browser.query.set('NOTES')
+        assert [item[0].name for item in browser.visible] == ['Notes.txt']
+        browser.edit_path(None)
+        browser.query.set(str(sub))
+        browser.submit(None)
+        assert browser.folder == sub
+        browser.side.event_generate('<Button-1>', x=45, y=30)
+        root.update()
+        assert not browser.winfo_viewable()
+        app.files()
+        root.update()
+        assert browser.winfo_viewable()
+        browser.side.event_generate('<Button-1>', x=24, y=30)
+        assert app.palette is None
+        app.restore()
+        assert not errors
+    finally:
+        root.destroy()
