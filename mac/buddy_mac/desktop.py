@@ -251,6 +251,8 @@ class Desktop:
         self.root = root
         self.bar = self.palette = None
         self.key = SearchKey(root)
+        self.follower = None
+        self.follow = tk.BooleanVar(root, False)
         self.mode = None
         self.choice = tk.StringVar(root, 'Windows' if MAC else 'Mac')
         self.shortcut = tk.BooleanVar(root, False)
@@ -274,6 +276,9 @@ class Desktop:
         self.select(self.choice.get())
         tk.Checkbutton(root, text='Open search with ' + KEY, variable=self.shortcut,
                        bg=PAPER, fg=INK, activebackground=PAPER, font=(FONT, 10)).pack(anchor='w', pady=(13, 5))
+        if not MAC:
+            tk.Checkbutton(root, text='Follow Explorer folders in Mac and Hybrid', variable=self.follow,
+                           bg=PAPER, fg=INK, activebackground=PAPER, font=(FONT, 10)).pack(anchor='w', pady=(0, 5))
         tk.Label(root, text='Search apps, switch windows, preview files and tile windows.\n'
                  'Restore removes the bar and shortcut. Moved windows stay put.',
                  font=(FONT, 10), justify='left', fg=MUTED, bg=PAPER).pack(anchor='w')
@@ -306,6 +311,10 @@ class Desktop:
             self.root.destroy()
 
     def restore(self):
+        if self.follower:
+            self.follower.stop()
+            self.follower = None
+        self.follow.set(False)
         self.key.close()
         self.hide_search()
         if self.bar:
@@ -318,6 +327,7 @@ class Desktop:
 
     def apply(self):
         shortcut = self.shortcut.get()
+        follow = self.follow.get()
         self.restore()
         mode = self.choice.get()
         self.mode = mode
@@ -383,6 +393,29 @@ class Desktop:
             except Exception as exc:
                 messagebox.showwarning('Buddy shortcut', str(exc), parent=self.root)
         self.root.withdraw()
+        if follow and not windows and not MAC:
+            if __package__:
+                from .finder import ExplorerFollow
+            else:
+                from finder import ExplorerFollow
+            self.follower = ExplorerFollow(self)
+            self.follow.set(True)
+
+    def follow_folder(self, path):
+        if self.root.winfo_viewable() or self.root.grab_current():
+            return
+        if self.palette and hasattr(self.palette, 'go'):
+            self.palette.go(path)
+            self.palette.show()
+        else:
+            self.search(folder=path)
+        # Raise once; unlike the dock, the browser must not stay above other apps.
+        self.palette.attributes('-topmost', True)
+        self.palette.after_idle(self.lower_browser)
+
+    def lower_browser(self):
+        if self.palette and hasattr(self.palette, 'go'):
+            self.palette.attributes('-topmost', False)
 
     def files(self):
         if self.palette and hasattr(self.palette, 'show'):
@@ -545,6 +578,7 @@ def main():
     app = Desktop(root)
     if not MAC and ('--finder' in sys.argv or Path(sys.executable).stem == 'BuddyFinder'):
         app.select('Mac')
+        app.follow.set(True)
         app.apply()
         app.files()
     if MAC and '--parent' in sys.argv:

@@ -134,3 +134,32 @@ def test_finder_browser(tmp_path, monkeypatch):
         assert not errors
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows Explorer handoff')
+def test_follow_explorer(tmp_path, monkeypatch):
+    from buddy_mac import finder
+    import time
+
+    original = tmp_path / 'original'
+    monkeypatch.setattr(finder, 'explorer_locations', lambda: {1: [original]})
+    root = d.tk.Tk()
+    try:
+        app = d.Desktop(root)
+        app.follow.set(True)
+        app.apply()
+        watcher = app.follower
+        assert watcher.changed(1, {1: [original]}) is None
+        assert watcher.changed(1, {1: [tmp_path, original]}) is None
+        assert watcher.changed(1, {1: [tmp_path]}) is None
+        assert watcher.changed(1, {1: [tmp_path]}) == tmp_path
+        assert watcher.changed(1, {1: [tmp_path]}) is None
+        watcher.skip = (original, time.monotonic() + 5)
+        assert watcher.changed(2, {2: [original]}) is None
+        assert watcher.changed(2, {2: [original]}) is None
+        assert watcher.skip is None
+        app.restore()
+        assert watcher.timer is None
+        assert not app.follow.get() and app.follower is None
+    finally:
+        root.destroy()

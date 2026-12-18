@@ -7,7 +7,11 @@ On Windows, Mac and Hybrid mode now open **Finder** from the dock. Double-click 
 use the sidebar to jump to a favorite or one of the first three open Explorer locations,
 or press Ctrl+L to type a path. Ctrl+F filters the current folder, F5 refreshes it,
 and Alt+Left/Right/Up navigates. The red dot closes Finder; yellow hides it until the next dock click.
-Explorer itself and Windows file associations remain unchanged.
+In Style, enable **Follow Explorer folders** and Apply in Mac/Hybrid mode. The standalone
+BuddyFinder preview enables it at launch. A new local folder in foreground Explorer opens
+in Buddy once; returning to that same Explorer window does not trigger another switch.
+Use Restore to stop. Explorer stays available, and file associations are unchanged.
+Network drives, virtual locations and ambiguous tab selections are not followed.
 Use Search to launch an app or switch windows. Under Windows, select a running window
 (on Mac, a running app’s focused window), then Left, Right or Fill. Mac tiling uses the primary
 screen and needs Accessibility permission. Ctrl+Left/Right/Up also tile from the search field.

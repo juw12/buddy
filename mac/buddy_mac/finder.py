@@ -1,5 +1,6 @@
 """Mac-style browser for real local folders on Windows. No file associations changed."""
 import os
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import font, messagebox
@@ -38,21 +39,87 @@ def places():
     return result
 
 
-def explorer_paths():
-    # Snapshot only; never take over or close an Explorer window.
+def explorer_locations():
+    """Read the folder paths Windows exposes. Never change or close a shell window."""
     import win32com.client
-    paths = []
+    locations = {}
     try:
         for window in win32com.client.Dispatch('Shell.Application').Windows():
             try:
+                hwnd = int(window.HWND)
                 path = Path(window.Document.Folder.Self.Path)
-                if path.is_absolute() and path not in paths:
-                    paths.append(path)
-            except (AttributeError, OSError):
-                continue
+                if path.is_absolute():
+                    locations.setdefault(hwnd, []).append(path)
+            except Exception:
+                continue  # Closed during enumeration or a virtual location.
     except Exception:
-        pass  # Shell automation may be disabled by policy.
-    return paths
+        return None  # Shell automation may be disabled by policy.
+    return locations
+
+
+def explorer_paths():
+    locations = explorer_locations() or {}
+    return list(dict.fromkeys(path for paths in locations.values() for path in paths))
+
+
+class ExplorerFollow:
+    """Mirror new, stable, foreground local folder visits once per Explorer window."""
+    def __init__(self, owner):
+        self.owner = owner
+        self.seen = explorer_locations() or {}
+        self.candidate = None
+        self.skip = None
+        self.timer = owner.root.after(250, self.tick)
+
+    def stop(self):
+        if self.timer is not None:
+            self.owner.root.after_cancel(self.timer)
+            self.timer = None
+        self.seen.clear()
+
+    def changed(self, hwnd, locations):
+        # An ambiguous tab selection must not send an unrelated directory to Finder.
+        self.seen = {key: paths for key, paths in self.seen.items() if key in locations}
+        paths = locations.get(hwnd, [])
+        if len(paths) != 1 or self.seen.get(hwnd) == paths:
+            self.candidate = None
+            return None
+        path = paths[0]
+        if self.candidate != (hwnd, path):
+            self.candidate = (hwnd, path)
+            return None
+        self.candidate = None
+        self.seen[hwnd] = paths
+        if self.skip:
+            skipped, until = self.skip
+            self.skip = None
+            if skipped == path and time.monotonic() <= until:
+                return None
+        return path
+
+    def tick(self):
+        import win32gui as gui
+        import win32file
+        self.timer = None
+        try:
+            hwnd = gui.GetForegroundWindow()
+            if not hwnd or gui.GetClassName(hwnd) not in ('CabinetWClass', 'ExploreWClass'):
+                self.candidate = None
+                return
+            locations = explorer_locations()
+            if locations is None or gui.GetForegroundWindow() != hwnd:
+                self.candidate = None
+                return
+            path = self.changed(hwnd, locations)
+            if not path or len(path.drive) != 2 or win32file.GetDriveType(path.anchor) != 3:
+                return
+            if path.is_dir() and gui.GetForegroundWindow() == hwnd:
+                self.owner.follow_folder(path)
+        except (gui.error, OSError):
+            self.candidate = None
+        finally:
+            if self.owner.follower is self:
+                self.timer = self.owner.root.after(250, self.tick)
 
 
 def folder_art():
@@ -470,8 +537,13 @@ class Finder(tk.Toplevel):
             menu.add_separator()
         menu.add_command(label='Go to Folder…    Ctrl+L', command=lambda: self.edit_path(None))
         menu.add_command(label='Refresh    F5', command=self.refresh)
-        menu.add_command(label='Open in Explorer', command=lambda: os.startfile(self.folder))
+        menu.add_command(label='Open in Explorer', command=self.open_native)
         menu.tk_popup(event.x_root, event.y_root)
+
+    def open_native(self):
+        if self.owner.follower:
+            self.owner.follower.skip = (self.folder, time.monotonic() + 5)
+        os.startfile(self.folder)
 
     def copy_path(self, path):
         self.clipboard_clear()
