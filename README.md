@@ -1,5 +1,33 @@
 # Buddy
 
+**Desktop Switch (preview in source)** — open Desktop Switch from Buddy’s tray or Mac menu.
+Try a floating Mac-style dock, Windows-style Start bar, or Hybrid. Run it separately with
+`python buddy.py --desktop` on Windows or `python3 mac/BuddyMac.py --desktop` on macOS.
+On Windows, Mac and Hybrid mode now open **Finder** from the dock. Double-click a folder,
+use the sidebar to jump to a favorite or one of the first three open Explorer locations,
+or press Ctrl+L to type a path. Ctrl+F filters the current folder, F5 refreshes it,
+and Alt+Left/Right/Up navigates. The red dot closes Finder; yellow hides it until the next dock click.
+In Style, enable **Follow Explorer folders** and Apply in Mac/Hybrid mode. The standalone
+BuddyFinder preview enables it at launch. A new folder in foreground Explorer opens
+in Buddy once; returning to that same Explorer window does not trigger another switch.
+Use Restore to stop. Explorer stays available, and file associations are unchanged.
+Mapped drives and UNC shares use your existing Windows access and load in the background.
+In tabbed Explorer, Buddy follows the visible folder tab. Virtual locations or ambiguous
+selections are skipped rather than guessing. Use Ctrl+L to enter a share path manually.
+Finder supports tabs with independent search, view, selection and navigation history.
+Ctrl+T opens a new tab, Ctrl+Tab cycles tabs, Ctrl+W closes one. Right-click a folder
+to open it in a new tab. Click the star or press Ctrl+D to pin a location for this session.
+Press Space to toggle the preview pane; the arrow keys update the preview as you move.
+Image and UTF-8/UTF-16 text previews use bounded background reads.
+Use Search to launch an app or switch windows. Under Windows, select a running window
+(on Mac, a running app’s focused window), then Left, Right or Fill. Mac tiling uses the primary
+screen and needs Accessibility permission. Ctrl+Left/Right/Up also tile from the search field.
+Files browses folders; select a file and press Space to preview (text and images on Windows,
+Quick Look on Mac). Alt/Option+Shift+Space is an optional global search shortcut.
+Restore removes the bar and shortcut, not changes you made to window positions. This is a
+session-only overlay: it does not replace the shell, remap other apps, sync settings or run
+software from a different OS.
+
 <p align="center"><a href="https://juw12.github.io/buddy/"><img src="docs/media/buddy-demo.gif" alt="Buddy finds Save As in Notepad" width="640"></a><br><sub>Walks new engineers through clunky work software (PLM, SRM, ERP), click by click, or clicks for them. <a href="https://juw12.github.io/buddy/">Website and live demo</a> · <a href="https://github.com/juw12/buddy/releases/latest/download/Buddy-win64.zip">Download for Windows</a> · <a href="https://github.com/juw12/buddy/releases/latest/download/Buddy-mac.zip">Mac (Lite)</a></sub></p>
 
 > **Works out of the box:** Buddy starts on a free cloud brain, so there's no account, key or model download. For unlimited, private answers, add a local brain with [Ollama](https://ollama.com). The free brain's source is in [cloud/brain](cloud/brain).

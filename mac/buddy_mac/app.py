@@ -162,6 +162,18 @@ class _Delegate(NSObject):
     def askSubmitted_(self, sender):
         self.controller.ask_box_submitted(sender.stringValue())
 
+    def desktopClicked_(self, sender):
+        process = getattr(self.controller, "desktop_process", None)
+        if process is not None and process.poll() is None:
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(process.pid)
+            if app:
+                app.activateWithOptions_(2)
+            return
+        args = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            args.append(str(Path(__file__).resolve().parents[1] / "BuddyMac.py"))
+        self.controller.desktop_process = subprocess.Popen(args + ["--desktop", "--parent", str(os.getpid())])
+
     def brainClicked_(self, sender):
         self.controller.edit_brain()
 
@@ -349,6 +361,7 @@ class Controller:
             warning = add(f"Hotkey off: {self.hotkey.error}", None)
             warning.setEnabled_(False)
         menu.addItem_(NSMenuItem.separatorItem())
+        add("Desktop Switch…", "desktopClicked:")
         add("Brain…", "brainClicked:")
         add("Send feedback…", "feedbackClicked:")
         speak = add("Read answers aloud", "speakClicked:")
