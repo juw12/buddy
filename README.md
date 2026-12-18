@@ -8,10 +8,12 @@ use the sidebar to jump to a favorite or one of the first three open Explorer lo
 or press Ctrl+L to type a path. Ctrl+F filters the current folder, F5 refreshes it,
 and Alt+Left/Right/Up navigates. The red dot closes Finder; yellow hides it until the next dock click.
 In Style, enable **Follow Explorer folders** and Apply in Mac/Hybrid mode. The standalone
-BuddyFinder preview enables it at launch. A new local folder in foreground Explorer opens
+BuddyFinder preview enables it at launch. A new folder in foreground Explorer opens
 in Buddy once; returning to that same Explorer window does not trigger another switch.
 Use Restore to stop. Explorer stays available, and file associations are unchanged.
-Network drives, virtual locations and ambiguous tab selections are not followed.
+Mapped drives and UNC shares use your existing Windows access and load in the background.
+In tabbed Explorer, Buddy follows the visible folder tab. Virtual locations or ambiguous
+selections are skipped rather than guessing. Use Ctrl+L to enter a share path manually.
 Use Search to launch an app or switch windows. Under Windows, select a running window
 (on Mac, a running app’s focused window), then Left, Right or Fill. Mac tiling uses the primary
 screen and needs Accessibility permission. Ctrl+Left/Right/Up also tile from the search field.

@@ -1,11 +1,14 @@
 """Mac-style browser for real local folders on Windows. No file associations changed."""
 import os
+import queue
+import threading
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import font, messagebox
 
 import win32api
+import win32file
 from PIL import Image, ImageDraw, ImageTk
 
 SIDEBAR = '#edf0f5'
@@ -39,31 +42,83 @@ def places():
     return result
 
 
-def explorer_locations():
-    """Read the folder paths Windows exposes. Never change or close a shell window."""
+def tab_handle(window):
+    """IShellBrowser identifies a tab even when IWebBrowser2.HWND is shared."""
+    import pythoncom
+    from win32com.shell import shell
+    provider = window._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
+    browser = provider.QueryService(shell.SID_STopLevelBrowser, shell.IID_IShellBrowser)
+    return browser.GetWindow()
+
+
+def active_entries(hwnd, entries):
+    import win32gui as gui
+    # On Windows 11 several browser objects can have the same frame handle.
+    tab = gui.FindWindowEx(hwnd, 0, 'ShellTabWindowClass', None)
+    if not tab:
+        return entries if len(entries) == 1 else []
+    visible = []
+    while tab:
+        if gui.IsWindowVisible(tab):
+            visible.append(tab)
+        tab = gui.FindWindowEx(hwnd, tab, 'ShellTabWindowClass', None)
+    if len(visible) != 1:
+        return []
+    matches = []
+    for entry in entries:
+        try:
+            handle = tab_handle(entry)
+            if handle == visible[0] or gui.IsChild(visible[0], handle):
+                matches.append(entry)
+        except Exception:
+            continue
+    return matches if len(matches) == 1 else []
+
+
+def explorer_locations(active_only=True):
+    """Resolve visible tabs before reading paths, including when a virtual tab is selected."""
     import win32com.client
-    locations = {}
+    frames = {}
     try:
         for window in win32com.client.Dispatch('Shell.Application').Windows():
             try:
-                hwnd = int(window.HWND)
-                path = Path(window.Document.Folder.Self.Path)
+                frames.setdefault(int(window.HWND), []).append(window)
+            except Exception:
+                continue
+    except Exception:
+        return None
+    locations = {}
+    for hwnd, entries in frames.items():
+        try:
+            selected = active_entries(hwnd, entries) if active_only else entries
+            for entry in selected:
+                path = Path(entry.Document.Folder.Self.Path)
                 if path.is_absolute():
                     locations.setdefault(hwnd, []).append(path)
-            except Exception:
-                continue  # Closed during enumeration or a virtual location.
-    except Exception:
-        return None  # Shell automation may be disabled by policy.
+        except Exception:
+            continue  # Window closed during enumeration or a virtual location.
     return locations
 
 
+def network_folder(path):
+    if path.drive.startswith('\\\\'):
+        return not path.drive.startswith(('\\\\?\\', '\\\\.\\'))
+    return len(path.drive) == 2 and win32file.GetDriveType(path.anchor) == 4
+
+
+def supported_folder(path):
+    return network_folder(path) or (
+        len(path.drive) == 2 and win32file.GetDriveType(path.anchor) == 3
+    )
+
+
 def explorer_paths():
-    locations = explorer_locations() or {}
+    locations = explorer_locations(active_only=False) or {}
     return list(dict.fromkeys(path for paths in locations.values() for path in paths))
 
 
 class ExplorerFollow:
-    """Mirror new, stable, foreground local folder visits once per Explorer window."""
+    """Mirror new, stable, foreground folder visits once per Explorer window."""
     def __init__(self, owner):
         self.owner = owner
         self.seen = explorer_locations() or {}
@@ -99,7 +154,6 @@ class ExplorerFollow:
 
     def tick(self):
         import win32gui as gui
-        import win32file
         self.timer = None
         try:
             hwnd = gui.GetForegroundWindow()
@@ -111,15 +165,31 @@ class ExplorerFollow:
                 self.candidate = None
                 return
             path = self.changed(hwnd, locations)
-            if not path or len(path.drive) != 2 or win32file.GetDriveType(path.anchor) != 3:
+            if not path or not supported_folder(path):
                 return
-            if path.is_dir() and gui.GetForegroundWindow() == hwnd:
+            if gui.GetForegroundWindow() == hwnd:
                 self.owner.follow_folder(path)
         except (gui.error, OSError):
             self.candidate = None
         finally:
             if self.owner.follower is self:
                 self.timer = self.owner.root.after(250, self.tick)
+
+
+def read_rows(path):
+    with os.scandir(path) as items:
+        rows = []
+        for item in items:
+            if item.name.startswith('.'):
+                continue
+            try:
+                info = item.stat(follow_symlinks=False)
+                if info.st_file_attributes & 6:
+                    continue
+                rows.append((Path(item.path), item.is_dir(), info.st_size))
+            except OSError:
+                continue
+    return rows
 
 
 def folder_art():
@@ -161,6 +231,7 @@ class Finder(tk.Toplevel):
         height = min(594, bottom-top-110)
         self.geometry(f'{width}x{height}+{(left+right-width)//2}+{top+(bottom-top-height-74)//2}')
         self.full = False
+        self.pending = None
         self.folder = None
         self.history = []
         self.index = -1
@@ -272,22 +343,49 @@ class Finder(tk.Toplevel):
 
     def go(self, path, position=None):
         path = Path(path)
+        if self.pending is not None:
+            self.after_cancel(self.pending)
+            self.pending = None
+        if network_folder(path):
+            if self.folder is None:
+                self.go(Path.home())
+            self.foot.delete('all')
+            self.foot.create_text(18, 18, text='Loading network folder…', anchor='w', fill=GRAY)
+            result = queue.SimpleQueue()
+            deadline = time.monotonic() + 20
+
+            def scan():
+                try:
+                    result.put(read_rows(path))
+                except OSError as exc:
+                    result.put(exc)
+
+            def finish():
+                self.pending = None
+                try:
+                    rows = result.get_nowait()
+                except queue.Empty:
+                    if time.monotonic() < deadline:
+                        self.pending = self.after(80, finish)
+                        return
+                    rows = TimeoutError('Network folder timed out. Check your connection and retry.')
+                if isinstance(rows, OSError):
+                    self.draw()
+                    messagebox.showerror('Cannot open network folder', str(rows), parent=self)
+                else:
+                    self.display_folder(path, position, rows)
+
+            threading.Thread(target=scan, daemon=True).start()
+            self.pending = self.after(80, finish)
+            return
         try:
-            with os.scandir(path) as items:
-                rows = []
-                for item in items:
-                    if item.name.startswith('.'):
-                        continue
-                    try:
-                        info = item.stat(follow_symlinks=False)
-                        if info.st_file_attributes & 6:
-                            continue
-                        rows.append((Path(item.path), item.is_dir(), info.st_size))
-                    except OSError:
-                        continue
+            rows = read_rows(path)
         except OSError as exc:
             messagebox.showerror('Could not open folder', str(exc), parent=self)
             return
+        self.display_folder(path, position, rows)
+
+    def display_folder(self, path, position, rows):
         if position is not None:
             self.index = position
         elif path != self.folder:
@@ -353,9 +451,11 @@ class Finder(tk.Toplevel):
             c.create_oval(x-7, 23, x+7, 37, fill=color, width=0)
             self.action(c, x-9, 21, 18, 18, action)
         y = 74
+        drives = [('Network ' + p.drive if network_folder(p) else 'Local disk (' + p.drive + ')', p)
+                  for p in self.drives]
         groups = [('Favorites', self.favorites),
                   ('Open in Explorer', [(p.name or str(p), p) for p in self.explorer[:3]]),
-                  ('Locations', [('Local disk (' + p.drive + ')', p) for p in self.drives])]
+                  ('Locations', drives)]
         symbols = {'Home': '⌂', 'Desktop': '▣', 'Documents': '▤', 'Downloads': '↓',
                    'Pictures': '▧', 'Music': '♫', 'Videos': '▷'}
         for title, entries in groups:

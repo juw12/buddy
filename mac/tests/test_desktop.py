@@ -163,3 +163,96 @@ def test_follow_explorer(tmp_path, monkeypatch):
         assert not app.follow.get() and app.follower is None
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Explorer tab handles')
+def test_active_explorer_tab(monkeypatch):
+    import win32gui
+    from buddy_mac import finder
+
+    children = {0: 10, 10: 20, 20: 0}
+    visible = {20}
+    handles = {'first': 10, 'second': 20}
+    monkeypatch.setattr(win32gui, 'FindWindowEx', lambda hwnd, prev, cls, name: children[prev])
+    monkeypatch.setattr(win32gui, 'IsWindowVisible', visible.__contains__)
+    monkeypatch.setattr(win32gui, 'IsChild', lambda parent, child: False)
+    monkeypatch.setattr(finder, 'tab_handle', handles.__getitem__)
+    entries = ['first', 'second']
+    assert finder.active_entries(42, entries) == ['second']
+    visible.add(10)
+    assert finder.active_entries(42, entries) == []
+    visible.remove(20)
+    assert finder.active_entries(42, entries[::-1]) == ['first']
+    assert finder.active_entries(42, ['second']) == []
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows drive types')
+def test_network_locations(monkeypatch):
+    from buddy_mac import finder
+
+    monkeypatch.setattr(finder.win32file, 'GetDriveType', lambda root: 4)
+    assert finder.network_folder(Path(r'Z:\Archive'))
+    assert finder.supported_folder(Path(r'Z:\Archive'))
+    assert finder.supported_folder(Path(r'\\server\shared\Archive'))
+    assert not finder.supported_folder(Path(r'\\.\device'))
+    assert not finder.supported_folder(Path('relative'))
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows network folder UI')
+def test_network_navigation(tmp_path, monkeypatch):
+    import time
+    import threading
+    from buddy_mac import finder
+
+    root = d.tk.Tk()
+    errors = []
+    monkeypatch.setattr(finder.messagebox, 'showerror', lambda *args, **kwargs: errors.append(args))
+    monkeypatch.setattr(finder, 'explorer_paths', lambda: [])
+    remote = Path(r'\\example.invalid\share\Photos')
+    slow = remote / 'Slow'
+    failed = remote / 'Offline'
+    release = threading.Event()
+    original = finder.read_rows
+
+    def read(path):
+        if path == remote:
+            return [(slow, True, 0)]
+        if path == failed:
+            raise OSError('Disconnected')
+        if path == slow:
+            release.wait(2)
+            return []
+        return original(path)
+
+    def pump():
+        deadline = time.monotonic() + 3
+        while panel.pending and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        assert panel.pending is None
+
+    monkeypatch.setattr(finder, 'read_rows', read)
+    try:
+        app = d.Desktop(root)
+        app.apply()
+        app.search(folder=tmp_path)
+        panel = app.palette
+        panel.go(remote)
+        pump()
+        assert panel.folder == remote
+        assert panel.visible[0][0] == slow
+        panel.go(failed)
+        pump()
+        assert panel.folder == remote
+        assert len(errors) == 1
+        panel.go(slow)
+        assert panel.pending
+        panel.go(tmp_path)
+        release.set()
+        root.after(180, root.quit)
+        root.mainloop()
+        assert panel.folder == tmp_path
+        assert panel.pending is None
+    finally:
+        release.set()
+        root.destroy()
