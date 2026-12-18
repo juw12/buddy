@@ -49,6 +49,9 @@ def run_import(args):
 
 
 def main(argv):
+    if argv == ["--desktop"]:
+        from mac.buddy_mac.desktop import main as desktop_main
+        return desktop_main()
     if argv[:1] == ["--import-pips"]:
         return run_import(argv[1:])
     import buddy_host

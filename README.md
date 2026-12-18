@@ -1,5 +1,17 @@
 # Buddy
 
+**Desktop Switch (preview in source)** — open Desktop Switch from Buddy’s tray or Mac menu.
+Try a floating Mac-style dock, Windows-style Start bar, or Hybrid. Run it separately with
+`python buddy.py --desktop` on Windows or `python3 mac/BuddyMac.py --desktop` on macOS.
+Use Search to launch an app or switch windows. Under Windows, select a running window
+(on Mac, a running app’s focused window), then Left, Right or Fill. Mac tiling uses the primary
+screen and needs Accessibility permission. Ctrl+Left/Right/Up also tile from the search field.
+Files browses folders; select a file and press Space to preview (text and images on Windows,
+Quick Look on Mac). Alt/Option+Shift+Space is an optional global search shortcut.
+Restore removes the bar and shortcut, not changes you made to window positions. This is a
+session-only overlay: it does not replace the shell, remap other apps, sync settings or run
+software from a different OS.
+
 <p align="center"><a href="https://juw12.github.io/buddy/"><img src="docs/media/buddy-demo.gif" alt="Buddy finds Save As in Notepad" width="640"></a><br><sub>Walks new engineers through clunky work software (PLM, SRM, ERP), click by click, or clicks for them. <a href="https://juw12.github.io/buddy/">Website and live demo</a> · <a href="https://github.com/juw12/buddy/releases/latest/download/Buddy-win64.zip">Download for Windows</a> · <a href="https://github.com/juw12/buddy/releases/latest/download/Buddy-mac.zip">Mac (Lite)</a></sub></p>
 
 > **Works out of the box:** Buddy starts on a free cloud brain, so there's no account, key or model download. For unlimited, private answers, add a local brain with [Ollama](https://ollama.com). The free brain's source is in [cloud/brain](cloud/brain).

@@ -112,6 +112,10 @@ class HotKey:
         return 0
 
     def close(self):
+        if self._handler_ref:
+            self._carbon.RemoveEventHandler.argtypes = [ctypes.c_void_p]
+            self._carbon.RemoveEventHandler(self._handler_ref)
+            self._handler_ref = ctypes.c_void_p()
         if self._hotkey_ref:
             self._carbon.UnregisterEventHotKey(self._hotkey_ref)
             self._hotkey_ref = ctypes.c_void_p()

@@ -31,6 +31,9 @@ if exist dist\Buddy\app\pips\data (
 
 if not exist dist\Buddy\app mkdir dist\Buddy\app
 copy /y buddy_host.py dist\Buddy\app\ >nul
+if not exist dist\Buddy\app\mac\buddy_mac mkdir dist\Buddy\app\mac\buddy_mac
+copy /y mac\buddy_mac\desktop.py dist\Buddy\app\mac\buddy_mac\ >nul || goto :fail
+copy /y mac\buddy_mac\__init__.py dist\Buddy\app\mac\buddy_mac\ >nul || goto :fail
 copy /y pips_import.py dist\Buddy\app\ >nul
 copy /y buddy_home.py dist\Buddy\app\ >nul
 copy /y buddy_updater.py dist\Buddy\app\ >nul

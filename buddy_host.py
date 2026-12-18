@@ -519,7 +519,7 @@ def install_menu_scrolling():
 
 
 # --------------------------------------------------------------------------- the app
-TRAY_MENU = ("summon", "ask", "talk", "sounds", None, "pet", "focus", None, "update", "quit")   # "summon" = left click
+TRAY_MENU = ("summon", "ask", "talk", "sounds", None, "pet", "focus", "desktop", None, "update", "quit")   # "summon" = left click
 
 
 class BuddyApp:
@@ -896,6 +896,7 @@ class BuddyApp:
             "sounds": f"{sound}   (Ctrl+Alt+M)",
             "pet": f"Where are you, Buddy?   ({self.pet_hotkey()})",
             "focus": "Focus card",
+            "desktop": "Desktop Switch...",
             "update": f"Check for updates   (v{BUDDY_VERSION})",
             "quit": "Quit Buddy",
         }
@@ -911,6 +912,15 @@ class BuddyApp:
         if not self._quitting:
             self.root.after(150, self._poll_tray)
 
+    def open_desktop(self):
+        from mac.buddy_mac.desktop import Desktop
+
+        current = getattr(self, "desktop_switch", None)
+        if current and current.root.winfo_exists():
+            current.settings()
+        else:
+            self.desktop_switch = Desktop(tk.Toplevel(self.root))
+
     def _tray_command(self, command):
         actions = {
             "summon": self.open_home,
@@ -920,6 +930,7 @@ class BuddyApp:
             "pet": self.summon_pet,
             "hotkey": lambda: self.summon_pet(source="hotkey"),
             "focus": self.open_focus_card,
+            "desktop": self.open_desktop,
             "update": lambda: self.check_for_updates(manual=True),
             "quit": self.quit,
         }

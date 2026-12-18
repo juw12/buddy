@@ -1,0 +1,83 @@
+"""Desktop Switch: portable calculations and a real Tk/OS smoke test."""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from buddy_mac import desktop as d
+
+
+def test_tiling():
+    screen = (-1001, 20, 0, 720)
+    assert d.tile(screen, 'Left') == (-1001, 20, 500, 700)
+    assert d.tile(screen, 'Right') == (-501, 20, 501, 700)
+    assert d.tile(screen, 'Fill') == (-1001, 20, 1001, 700)
+    with pytest.raises(ValueError):
+        d.tile(screen, 'unknown')
+
+
+def test_matching():
+    rows = [('App', 'Text Editor', 1), ('Window', 'Text document', 2)]
+    assert d.matches(rows, 'edit TEXT') == rows[:1]
+    assert d.matches(rows, 'window') == rows[1:]
+    assert d.matches(rows, 'nothing') == []
+
+
+@pytest.mark.skipif(sys.platform not in ('darwin', 'win32'), reason='requires the desktop')
+def test_switch_and_restore(tmp_path, monkeypatch):
+    root = d.tk.Tk()
+    errors = []
+    root.report_callback_exception = lambda kind, error, tb: errors.append(error)
+    monkeypatch.setattr(d.messagebox, 'showwarning', lambda *a, **kw: errors.append(a))
+    try:
+        app = d.Desktop(root)
+        for mode in d.MODES:
+            app.select(mode)
+            app.apply()
+            root.update()
+            assert app.bar.winfo_viewable()
+            assert app.mode == mode
+            app.search()
+            root.update()
+            assert app.palette.winfo_viewable()
+            app.search(folder=tmp_path)
+            root.update()
+            assert app.palette.winfo_viewable()
+            app.restore()
+            root.update()
+            assert app.bar is app.palette is app.key.handle is None
+            assert root.winfo_viewable()
+        if not d.MAC:
+            import win32gui
+            import win32con
+            app.shortcut.set(True)
+            app.apply()
+            root.update()
+            assert app.key.handle
+            win32gui.PostMessage(app.key.handle, win32con.WM_HOTKEY, 1, 0)
+            root.update()
+            root.after(100, root.quit)
+            root.mainloop()
+            assert app.palette
+            app.restore()
+            app.key.enable(app.search)
+            app.key.close()
+            sample = tmp_path / 'sample.txt'
+            sample.write_text('preview me', encoding='utf-8')
+            app.preview(sample)
+            root.update()
+            viewer = root.winfo_children()[-1]
+            assert viewer.winfo_children()[0].get('1.0', 'end').strip() == 'preview me'
+            viewer.destroy()
+            root.update()
+            root.resizable(True, True)
+            root.update()
+            hwnd = win32gui.GetParent(root.winfo_id())
+            d.use_window((hwnd, os.getpid()), 'Left')
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            assert (left, top, right-left, bottom-top) == d.tile(d.work_area(hwnd), 'Left')
+        assert not errors
+    finally:
+        root.destroy()
